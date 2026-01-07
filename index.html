@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Drive</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: #fff;
+            user-select: none;
+        }
+
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #start-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(135deg, rgba(0, 0, 0, 0.9), rgba(20, 0, 20, 0.95));
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+        }
+
+        #start-screen h1 {
+            font-family: 'Verdana', sans-serif;
+            font-size: 5rem;
+            color: #fff;
+            text-shadow: 0 0 10px #f0f, 0 0 30px #f0f, 0 0 50px #00f;
+            margin-bottom: 20px;
+            font-style: italic;
+            letter-spacing: 5px;
+            transform: skew(-10deg);
+        }
+
+        #start-screen p {
+            font-size: 1.5rem;
+            color: #fff;
+            animation: blink 0.8s infinite alternate;
+            text-shadow: 0 0 5px #0ff;
+        }
+
+        @keyframes blink {
+            from {
+                opacity: 0.4;
+            }
+
+            to {
+                opacity: 1;
+            }
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            padding: 30px;
+        }
+
+        #speedometer {
+            position: absolute;
+            bottom: 30px;
+            right: 40px;
+            font-size: 4rem;
+            font-weight: 900;
+            background: -webkit-linear-gradient(#fff, #aaa);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            text-shadow: 0 0 20px rgba(0, 255, 255, 0.5);
+            transform: skew(-15deg);
+            font-style: italic;
+        }
+
+        #controls-hint {
+            position: absolute;
+            top: 30px;
+            left: 30px;
+            font-size: 1.2rem;
+            color: #aaa;
+            border-left: 3px solid #f0f;
+            padding-left: 10px;
+        }
+    </style>
+    <!-- Use Global Build of Three.js (No Modules needed) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+
+<body>
+    <div id="start-screen">
+        <h1>NEON DRIVE</h1>
+        <p>PRESS SPACE TO START ENGINE</p>
+    </div>
+    <div id="ui-layer" style="display: none;">
+        <div id="speedometer">0 <span style="font-size: 1.5rem">KM/H</span></div>
+        <div id="controls-hint">WASD / ARROWS to Drive & Drift <br> SPACE to Brake</div>
+    </div>
+
+    <script>
+        // --- GAME LOGIC ---
+
+        // 1. CAR CLASS (Physics v2.0 & Model v2.0)
+        class Car {
+            constructor(scene, city) {
+                this.scene = scene;
+                this.city = city;
+
+                // Physics Config
+                this.maxSpeed = 2.5;      // Increased max speed
+                this.acceleration = 0.02; // Faster accel
+                this.friction = 0.98;     // Less friction
+                this.braking = 0.05;
+                this.turnSpeed = 0.04;
+                this.driftFactor = 0.96;
+
+                // State
+                this.speed = 0;
+                this.velocity = new THREE.Vector3();
+                this.input = { up: false, down: false, left: false, right: false, brake: false };
+                this.drift = 0;
+
+                // Raycaster for terrain
+                this.raycaster = new THREE.Raycaster();
+                this.down = new THREE.Vector3(0, -1, 0);
+
+                this.mesh = this.createRealisticMesh();
+                this.scene.add(this.mesh);
+            }
+
+            createRealisticMesh() {
+                const carGroup = new THREE.Group();
+
+                // Materials
+                const paintMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.0, metalness: 0.6, emissive: 0x220022, emissiveIntensity: 0.2 });
+                const glassMat = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.0, metalness: 0.9 });
+                const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.8 });
+                const rimMat = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 1.0, roughness: 0.2 });
+
+                // 1. Chassis (Main Body) - Sleek and low
+                const chassisGeo = new THREE.BoxGeometry(1.8, 0.5, 4.2);
+                const chassis = new THREE.Mesh(chassisGeo, paintMat);
+                chassis.position.y = 0.6;
+                chassis.castShadow = true;
+                carGroup.add(chassis);
+
+                // 2. Cabin (Top)
+                const cabinGeo = new THREE.BoxGeometry(1.4, 0.5, 2.0);
+                const cabin = new THREE.Mesh(cabinGeo, glassMat);
+                cabin.position.set(0, 1.0, -0.2);
+                carGroup.add(cabin);
+
+                // 3. Spoiler (Rear Wing)
+                const spoilerPostGeo = new THREE.BoxGeometry(0.1, 0.4, 0.2);
+                const postL = new THREE.Mesh(spoilerPostGeo, paintMat); postL.position.set(-0.6, 0.9, -1.8);
+                const postR = new THREE.Mesh(spoilerPostGeo, paintMat); postR.position.set(0.6, 0.9, -1.8);
+                carGroup.add(postL); carGroup.add(postR);
+
+                const wingGeo = new THREE.BoxGeometry(1.9, 0.1, 0.5);
+                const wing = new THREE.Mesh(wingGeo, paintMat);
+                wing.position.set(0, 1.1, -1.8);
+                carGroup.add(wing);
+
+                // 4. Wheels (Cylinders)
+                const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.3, 24);
+                const wheelPositions = [
+                    { x: -0.9, z: 1.4 }, { x: 0.9, z: 1.4 }, // Front
+                    { x: -0.9, z: -1.4 }, { x: 0.9, z: -1.4 } // Rear
+                ];
+
+                wheelPositions.forEach(pos => {
+                    const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+                    wheel.rotation.z = Math.PI / 2;
+                    wheel.position.set(pos.x, 0.4, pos.z);
+                    carGroup.add(wheel);
+
+                    // Rims (Visual pop)
+                    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.31, 12), rimMat);
+                    rim.rotation.z = Math.PI / 2;
+                    rim.position.set(pos.x, 0.4, pos.z);
+                    carGroup.add(rim);
+                });
+
+                // 5. Lights
+                const headlightGeo = new THREE.BoxGeometry(0.3, 0.15, 0.1);
+                const hMat = new THREE.MeshBasicMaterial({ color: 0x00ffff });
+                const hl = new THREE.Mesh(headlightGeo, hMat); hl.position.set(-0.6, 0.6, 2.1);
+                const hr = new THREE.Mesh(headlightGeo, hMat); hr.position.set(0.6, 0.6, 2.1);
+                carGroup.add(hl); carGroup.add(hr);
+
+                const taillightGeo = new THREE.BoxGeometry(0.4, 0.1, 0.1);
+                const tMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+                const tl = new THREE.Mesh(taillightGeo, tMat); tl.position.set(-0.6, 0.6, -2.1);
+                const tr = new THREE.Mesh(taillightGeo, tMat); tr.position.set(0.6, 0.6, -2.1);
+                carGroup.add(tl); carGroup.add(tr);
+
+                // 6. Underglow
+                const neon = new THREE.PointLight(0xff00ff, 2, 8);
+                neon.position.set(0, 0.2, 0);
+                carGroup.add(neon);
+
+                return carGroup;
+            }
+
+            update() {
+                // PHYSICS V2
+
+                // 1. Acceleration / Braking
+                if (this.input.up) {
+                    // Acceleration drops as speed increases (drag curve)
+                    const accelFactor = 1 - (Math.abs(this.speed) / this.maxSpeed);
+                    this.speed += this.acceleration * Math.max(0.1, accelFactor);
+                } else if (this.input.down) {
+                    this.speed -= this.acceleration; // Reverse/Brake
+                }
+
+                if (this.input.brake) {
+                    if (this.speed > 0) this.speed -= this.braking;
+                    else if (this.speed < 0) this.speed += this.braking;
+                    if (Math.abs(this.speed) < 0.01) this.speed = 0;
+                }
+
+                // 2. Natural Friction
+                this.speed *= this.friction;
+
+                // 3. Turning Physics
+                if (Math.abs(this.speed) > 0.01) {
+                    const dir = this.speed > 0 ? 1 : -1;
+
+                    // Car can only turn if moving
+                    if (this.input.left) {
+                        this.mesh.rotation.y += this.turnSpeed * dir;
+                        this.drift = Math.min(this.drift + 0.05, 0.5); // Visual lean
+                        this.speed *= this.driftFactor; // Scrub speed on hard turns
+                    } else if (this.input.right) {
+                        this.mesh.rotation.y -= this.turnSpeed * dir;
+                        this.drift = Math.max(this.drift - 0.05, -0.5);
+                        this.speed *= this.driftFactor;
+                    } else {
+                        // Return to center
+                        this.drift *= 0.8;
+                    }
+                }
+
+                // Clamp drift visual loop
+                this.mesh.rotation.z = this.drift * 0.2; // Body roll
+
+                // PREDICT NEW POSITION for Collision Check
+                this.velocity.set(0, 0, this.speed);
+                this.velocity.applyAxisAngle(new THREE.Vector3(0, 1, 0), this.mesh.rotation.y);
+
+                const nextPos = this.mesh.position.clone().add(this.velocity);
+
+                // COLLISION DETECTION (Simple Radius Check)
+                let collided = false;
+                for (let b of this.city.collidables) {
+                    // 1. Vertical Check (Don't hit bridges overhead)
+                    if (Math.abs(b.position.y - this.mesh.position.y) > 10) continue;
+
+                    const dx = nextPos.x - b.position.x;
+                    const dz = nextPos.z - b.position.z;
+                    const dist = Math.sqrt(dx * dx + dz * dz);
+
+                    // 2. Accurate Size Check (Account for Scale)
+                    // If Box, use width * scale.x. If cylinder (pole), assume radius ~1
+                    let radius = 2; // Default
+                    if (b.geometry && b.geometry.parameters) {
+                        if (b.geometry.parameters.width) {
+                            radius = (b.geometry.parameters.width * b.scale.x) / 2;
+                        } else if (b.geometry.parameters.radiusBottom) {
+                            radius = b.geometry.parameters.radiusBottom * b.scale.x;
+                        }
+                    }
+
+                    const minSeparation = radius + 2; // + Car radius approx
+
+                    if (dist < minSeparation) {
+                        collided = true;
+                        this.speed *= -0.5; // Bounce
+
+                        // Push car out slightly to prevent getting stuck
+                        const angle = Math.atan2(dz, dx);
+                        this.mesh.position.x -= Math.cos(angle) * 0.5;
+                        this.mesh.position.z -= Math.sin(angle) * 0.5;
+                        break;
+                    }
+                }
+
+                if (!collided) {
+                    this.mesh.position.add(this.velocity);
+                }
+
+                // TERRAIN FOLLOWING (Raycast)
+                // Cast from high up downwards
+                const rayOrigin = this.mesh.position.clone();
+                rayOrigin.y = 50;
+                this.raycaster.set(rayOrigin, this.down);
+
+                const intersects = this.raycaster.intersectObjects(this.city.landscapeObjects);
+                if (intersects.length > 0) {
+                    // Smoothly interpolate to ground height
+                    const targetY = intersects[0].point.y;
+                    this.mesh.position.y = THREE.MathUtils.lerp(this.mesh.position.y, targetY, 0.2);
+                } else {
+                    // Fall to ground if no hill
+                    this.mesh.position.y = THREE.MathUtils.lerp(this.mesh.position.y, 0, 0.1);
+                }
+            }
+        }
+
+        // 2. CITY CLASS (Environment v2.0 - Biomes & Details)
+        class City {
+            constructor(scene) {
+                this.scene = scene;
+                this.mapSize = 1200; // Increased size
+                this.collidables = [];      // For car to crash into
+                this.landscapeObjects = []; // For car to drive on
+                this.generateCity();
+                this.generateLandscape();
+            }
+
+            generateCity() {
+                // Central Floor (Road Surface) with Neon Grid
+                const floor = new THREE.Mesh(
+                    new THREE.PlaneGeometry(this.mapSize, this.mapSize),
+                    new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1, metalness: 0.5 })
+                );
+                floor.rotation.x = -Math.PI / 2;
+                floor.receiveShadow = true;
+                this.scene.add(floor);
+                // Also add floor to landscape so we can drive on it too? 
+                // Actually raycaster might miss if we only check hills. 
+                // Let's add floor to landscapeObjects primarily if hills don't cover everything.
+                // But raycast fallback is y=0 so we don't strictly need floor in list.
+
+                // Neon Grid on Ground
+                const grid = new THREE.GridHelper(this.mapSize, 100, 0xff00ff, 0x00ffff);
+                grid.position.y = 0.1;
+                this.scene.add(grid);
+
+                // Buildings
+                const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+                const boxMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.1, metalness: 0.9 });
+
+                // Random Neon Colors
+                const getNeonColor = () => {
+                    const colors = [0xff00ff, 0x00ffff, 0xffff00, 0x00ff00, 0xff0000];
+                    return colors[Math.floor(Math.random() * colors.length)];
+                };
+
+                for (let i = 0; i < 500; i++) {
+                    const dist = Math.random() * (this.mapSize / 2);
+                    const angle = Math.random() * Math.PI * 2;
+                    let x = Math.sin(angle) * dist;
+                    let z = Math.cos(angle) * dist;
+
+                    // Clear wide road avenues
+                    if (Math.abs(x) < 40 || Math.abs(z) < 40) continue;
+
+                    const w = Math.random() * 8 + 5;
+                    const h = Math.random() * 50 + 20;
+                    const d = Math.random() * 8 + 5;
+
+                    // Taller buildings in center, smaller outside
+                    const distFactor = 1 - (dist / (this.mapSize / 2));
+                    const finalH = h * (distFactor * 2 + 0.5);
+
+                    const b = new THREE.Mesh(boxGeo, boxMat);
+                    b.scale.set(w, finalH, d);
+                    b.position.set(x, finalH / 2, z);
+                    b.castShadow = true;
+                    b.receiveShadow = true;
+                    this.scene.add(b);
+                    this.collidables.push(b); // ADD TO COLLISION LIST
+
+                    // Neon Strips - EVERYWHERE
+                    const neonColor = getNeonColor();
+                    const neonMat = new THREE.MeshBasicMaterial({ color: neonColor });
+
+                    // Vertical Strip
+                    if (Math.random() > 0.2) {
+                        const strip = new THREE.Mesh(new THREE.BoxGeometry(w * 1.02, finalH, d * 0.2), neonMat);
+                        strip.position.set(x, finalH / 2, z);
+                        this.scene.add(strip);
+                    }
+
+                    // Roof Top
+                    if (Math.random() > 0.2) {
+                        const top = new THREE.Mesh(new THREE.BoxGeometry(w * 0.9, 0.5, d * 0.9), neonMat);
+                        top.position.set(x, finalH, z);
+                        this.scene.add(top);
+                    }
+                }
+
+                // Street Lights (Double row)
+                for (let z = -this.mapSize / 2; z < this.mapSize / 2; z += 40) {
+                    if (Math.abs(z) < 600) { // Only near main roads
+                        const c1 = getNeonColor();
+                        const c2 = getNeonColor();
+                        this.addLight(30, z, c1);
+                        this.addLight(-30, z, c2);
+                    }
+                }
+
+                // Overhead Bridges / Decor
+                const bridgeGeo = new THREE.BoxGeometry(80, 2, 8);
+                const bridgeMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
+                for (let k = 0; k < 5; k++) {
+                    const bridge = new THREE.Mesh(bridgeGeo, bridgeMat);
+                    bridge.position.set(0, 15, (k * 150) - 300);
+                    this.scene.add(bridge);
+                    this.collidables.push(bridge); // Bridges are obstacles too? Maybe just legs if I modeled them, but floating bridge is fine.
+
+                    // Bridge lights
+                    const bld = new THREE.PointLight(0xffff00, 1, 30);
+                    bld.position.set(0, -3, 0);
+                    bridge.add(bld);
+                }
+            }
+
+            generateLandscape() {
+                // Procedural Christmas Trees on Flat Ground (No Hills)
+
+                // Helper to create a Christmas Tree
+                const createTree = (x, z) => {
+                    const treeGroup = new THREE.Group();
+
+                    // Trunk
+                    const trunk = new THREE.Mesh(
+                        new THREE.CylinderGeometry(0.4, 0.6, 2.5),
+                        new THREE.MeshStandardMaterial({ color: 0x3d1e0f, roughness: 0.9 })
+                    );
+                    trunk.position.y = 1.25;
+                    treeGroup.add(trunk);
+
+                    // Leaves (3 Stacked Cones)
+                    const leafMat = new THREE.MeshStandardMaterial({ color: 0x004400, roughness: 0.8, emissive: 0x001100 });
+
+                    // Bottom Cone
+                    const c1 = new THREE.Mesh(new THREE.ConeGeometry(3, 4), leafMat);
+                    c1.position.y = 3.5;
+                    treeGroup.add(c1);
+
+                    // Middle Cone
+                    const c2 = new THREE.Mesh(new THREE.ConeGeometry(2.5, 3.5), leafMat);
+                    c2.position.y = 5.5;
+                    treeGroup.add(c2);
+
+                    // Top Cone
+                    const c3 = new THREE.Mesh(new THREE.ConeGeometry(1.8, 3), leafMat);
+                    c3.position.y = 7.5;
+                    treeGroup.add(c3);
+
+                    // Star on Top
+                    const star = new THREE.Mesh(
+                        new THREE.OctahedronGeometry(0.5),
+                        new THREE.MeshBasicMaterial({ color: 0xffff00 })
+                    );
+                    star.position.y = 9.2;
+                    treeGroup.add(star);
+
+                    // Ornaments (Random Neon Balls)
+                    const ornamentGeo = new THREE.SphereGeometry(0.3);
+                    const colors = [0xff0000, 0x0000ff, 0xff00ff, 0xffff00];
+
+                    for (let k = 0; k < 8; k++) {
+                        const oMat = new THREE.MeshBasicMaterial({ color: colors[Math.floor(Math.random() * colors.length)] });
+                        const o = new THREE.Mesh(ornamentGeo, oMat);
+                        // Random pos around tree roughly
+                        const angle = Math.random() * Math.PI * 2;
+                        const y = 3 + Math.random() * 5;
+                        const r = 1.5 - (y - 3) * 0.2; // Taper with height
+                        o.position.set(Math.sin(angle) * r, y, Math.cos(angle) * r);
+                        treeGroup.add(o);
+                    }
+
+                    treeGroup.position.set(x, 0, z);
+                    this.scene.add(treeGroup);
+
+                    // Collision Box
+                    const collider = new THREE.Mesh(new THREE.BoxGeometry(2, 10, 2), new THREE.MeshBasicMaterial({ visible: false }));
+                    collider.position.set(x, 5, z);
+                    this.collidables.push(collider);
+                };
+
+                // Generate 200 Trees
+                for (let i = 0; i < 200; i++) {
+                    const dist = 50 + Math.random() * 550;
+                    const angle = Math.random() * Math.PI * 2;
+                    const x = Math.sin(angle) * dist;
+                    const z = Math.cos(angle) * dist;
+
+                    // Keep away from center roads (cross shape)
+                    if (Math.abs(x) < 50 || Math.abs(z) < 50) continue;
+
+                    createTree(x, z);
+                }
+            }
+
+            addLight(x, z, color) {
+                const pole = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.2, 0.2, 10),
+                    new THREE.MeshBasicMaterial({ color: 0x222222 })
+                );
+                pole.position.set(x, 5, z);
+                this.scene.add(pole);
+                this.collidables.push(pole); // Don't hit poles
+
+                const bulb = new THREE.PointLight(color, 4, 60);
+                bulb.position.set(0, 5, 0); // relative
+                pole.add(bulb);
+
+                // Emissive bulb mesh
+                const e = new THREE.Mesh(new THREE.SphereGeometry(0.5), new THREE.MeshBasicMaterial({ color: color }));
+                e.position.set(0, 5, 0);
+                pole.add(e);
+            }
+        }
+
+        // 3. MAIN LOGIC
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0a001a); // Deep Neon Purple
+        scene.fog = new THREE.FogExp2(0x0a001a, 0.002); // Lighter fog, further view
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Bright Ambient Light - No dark spots
+        const ambientLight = new THREE.AmbientLight(0x404080, 2.0);
+        scene.add(ambientLight);
+
+        // Directional Light for definition
+        const moonLight = new THREE.DirectionalLight(0xaaccff, 1.5);
+        moonLight.position.set(50, 100, 50);
+        scene.add(moonLight);
+
+        // Init Game Objects
+        const city = new City(scene);
+        const car = new Car(scene, city);
+
+        // UI & State
+        let gameState = 'MENU';
+        const startScreen = document.getElementById('start-screen');
+        const uiLayer = document.getElementById('ui-layer');
+        const speedEl = document.getElementById('speedometer');
+
+        // Input
+        const keyMap = {
+            'w': 'up', 'arrowup': 'up',
+            's': 'down', 'arrowdown': 'down',
+            'a': 'left', 'arrowleft': 'left',
+            'd': 'right', 'arrowright': 'right',
+            ' ': 'brake' // Spacebar
+        };
+
+        window.addEventListener('keydown', (e) => {
+            if (gameState === 'MENU' && e.code === 'Space') {
+                gameState = 'PLAYING';
+                startScreen.style.display = 'none';
+                uiLayer.style.display = 'block';
+            }
+            const k = e.key.toLowerCase();
+            if (keyMap[k]) car.input[keyMap[k]] = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            const k = e.key.toLowerCase();
+            if (keyMap[k]) car.input[keyMap[k]] = false;
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Loop
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (gameState === 'PLAYING') {
+                car.update();
+
+                // Camera Follow
+                const relativeOffset = new THREE.Vector3(0, 5, -8);
+                relativeOffset.applyAxisAngle(new THREE.Vector3(0, 1, 0), car.mesh.rotation.y);
+                const target = car.mesh.position.clone().add(relativeOffset);
+                camera.position.lerp(target, 0.1);
+
+                const lookTarget = car.mesh.position.clone().add(
+                    new THREE.Vector3(0, 1, 5).applyAxisAngle(new THREE.Vector3(0, 1, 0), car.mesh.rotation.y)
+                );
+                camera.lookAt(lookTarget);
+
+                // UI
+                speedEl.innerText = Math.round(Math.abs(car.speed * 200)) + " KM/H";
+            } else {
+                // Menu Rotate
+                const t = Date.now() * 0.0005;
+                camera.position.set(Math.sin(t) * 20, 10, Math.cos(t) * 20);
+                camera.lookAt(0, 0, 0);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        animate();
+        console.log("Game Loaded");
+    </script>
+</body>
+
+</html>
